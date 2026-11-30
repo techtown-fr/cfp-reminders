@@ -221,8 +221,8 @@ def test_days_must_be_positive():
 
 
 MEETOWN_ENV = {
-    "MEETOWN_WEBHOOK_URL": "https://meetown.example/api?k=SECRETURL",
-    "MEETOWN_TOKEN": "SECRETTOKEN",
+    "MEETOWN_ENDPOINT_URL": "https://meetown.example/api?k=SECRETURL",
+    "MEETOWN_ID_TOKEN": "SECRETTOKEN",
 }
 OPEN_CFPS = [
     {**SAMPLE_CFPS[0], "link": "https://example.com/cfp1"},
@@ -236,7 +236,10 @@ def meetown_env():
     with (
         patch("cfp_reminders.cli.Cache") as cache_cls,
         patch("cfp_reminders.cli.fetch_cfps", return_value=OPEN_CFPS) as fetch,
-        patch("cfp_reminders.cli.post_snapshot") as post,
+        patch(
+            "cfp_reminders.cli.post_snapshot",
+            return_value={"created": 1, "unchanged": 4, "status": "ok"},
+        ) as post,
     ):
         cache_cls.return_value = _mock_cache(read_return=[], stale_return=[])
         yield fetch, post, cache_cls
@@ -253,25 +256,36 @@ def test_meetown_dry_run_prints_country_snapshot(meetown_env):
     cache_cls.return_value.read.assert_not_called()
 
 
-def test_meetown_posts_with_url_and_token_from_env(meetown_env):
+def test_meetown_posts_with_url_and_id_token_from_env(meetown_env):
     _, post, _ = meetown_env
     result = CliRunner().invoke(main, ["--meetown"], env=MEETOWN_ENV)
     assert result.exit_code == 0
     url, token, snapshot = post.call_args.args
     assert (url, token) == (
-        MEETOWN_ENV["MEETOWN_WEBHOOK_URL"],
-        MEETOWN_ENV["MEETOWN_TOKEN"],
+        MEETOWN_ENV["MEETOWN_ENDPOINT_URL"],
+        MEETOWN_ENV["MEETOWN_ID_TOKEN"],
     )
     assert len(snapshot["cfps"]) == 1
     assert "1 CFP pushed" in result.output
+    assert "Meetown: created=1, unchanged=4, status=ok." in result.output
+    assert "SECRET" not in result.output
 
 
-@pytest.mark.parametrize("missing", ["MEETOWN_WEBHOOK_URL", "MEETOWN_TOKEN"])
+def test_meetown_without_counters_prints_only_the_push_line(meetown_env):
+    _, post, _ = meetown_env
+    post.return_value = {}
+    result = CliRunner().invoke(main, ["--meetown"], env=MEETOWN_ENV)
+    assert result.exit_code == 0
+    assert "1 CFP pushed" in result.output
+    assert "Meetown:" not in result.output
+
+
+@pytest.mark.parametrize("missing", ["MEETOWN_ENDPOINT_URL", "MEETOWN_ID_TOKEN"])
 def test_meetown_without_url_or_token_is_a_usage_error(missing):
     env = {**MEETOWN_ENV, missing: ""}
     result = CliRunner().invoke(main, ["--meetown"], env=env)
     assert result.exit_code == 2
-    assert "MEETOWN_TOKEN" in result.output
+    assert "MEETOWN_ID_TOKEN" in result.output
 
 
 def test_meetown_and_chat_are_exclusive():

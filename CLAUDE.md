@@ -33,7 +33,7 @@ cfp-reminders/
 │   ├── fetcher.py          # GET all-cfps.json + filtre pays
 │   ├── cache.py            # Cache JSON TTL 1h (~/.cache/cfp-reminders/)
 │   ├── chat.py             # Message Google Chat + POST webhook
-│   ├── meetown.py          # Snapshot JSON des CFP + POST Meetown (Bearer)
+│   ├── meetown.py          # Snapshot JSON des CFP + POST Meetown (jeton d'identité Google)
 │   └── display.py          # Groupement urgence + tables Rich
 ├── tests/
 │   ├── test_cli.py
@@ -86,12 +86,12 @@ uv tool install .          # Installer en outil global
 2. **fetcher.py** : GET `https://developers.events/all-cfps.json`, filtre par pays et date
 3. **display.py** : groupe par urgence (0 à 7 j, 8 à 30 j, 31+ j), affiche des tables Rich
 4. **chat.py** (avec `--chat`) : garde les CFP qui ferment dans `--days` jours, formate un message Google Chat, le poste sur `GOOGLE_CHAT_WEBHOOK_URL`. Ne poste rien si la liste est vide.
-5. **meetown.py** (avec `--meetown`) : convertit tous les CFP ouverts du pays au format `schemas/cfp-snapshot.schema.json` et les envoie à `MEETOWN_WEBHOOK_URL` avec `MEETOWN_TOKEN`. Refuse d'envoyer une liste vide : Meetown remplace sa liste à chaque envoi, un snapshot vide (souvent une panne amont) l'effacerait.
+5. **meetown.py** (avec `--meetown`) : convertit tous les CFP ouverts du pays au format `schemas/cfp-snapshot.schema.json` et les envoie à `MEETOWN_ENDPOINT_URL` avec le jeton d'identité Google (OIDC, audience `meetown-ingestion`) lu dans `MEETOWN_ID_TOKEN` ; le workflow le fournit via Workload Identity Federation, le code n'a pas de dépendance google-auth. Réponse `202` : compteurs journalisés ; `400` : `code` et premiers `issues` affichés. Refuse d'envoyer une liste vide : Meetown remplace sa liste à chaque envoi, un snapshot vide (souvent une panne amont) l'effacerait.
 
 ## Règles
 
 - **Webhook = secret** : l'URL porte une clé et un jeton. Ne jamais la logger ni la mettre dans un message d'erreur (`chat.py` coupe la cause avec `from None`). Elle vit dans le secret GitHub `GOOGLE_CHAT_WEBHOOK_URL`.
-- **Jeton Meetown = secret** : même règle que le webhook, l'URL et le jeton ne sortent jamais dans un message d'erreur. HTTPS obligatoire, redirections refusées.
+- **Jeton Meetown = secret** : même règle que le webhook, l'URL et le jeton d'identité ne sortent jamais dans un message d'erreur (ni dans le `code` ou les `issues` relayés d'un `400`, masqués). HTTPS obligatoire, redirections refusées. Pas de jeton statique : le jeton OIDC est éphémère et fourni par l'environnement.
 - **Contrat Meetown** : tout changement du snapshot passe d'abord par `schemas/cfp-snapshot.schema.json`, puis par l'équipe Meetown. `test_meetown.py` valide la sortie contre ce schéma.
 - **Dépôt public** : aucun chemin local, aucune donnée client dans le code ni la doc.
 - **Dates de test relatives** à `time.time()`, jamais codées en dur : une date fixe finit par passer et casse les tests.

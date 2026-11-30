@@ -8,11 +8,14 @@ from cfp_reminders.chat import safe_link
 from cfp_reminders.display import format_deadline
 
 SOURCE = "developers.events"
+AUDIENCE = "meetown-ingestion"
+SUMMARY_COUNTERS = ("created", "completed", "unchanged", "closed", "setAside")
+MAX_ISSUES = 5
 _DAY = "%Y-%m-%d"
 
 
 class MeetownPostError(Exception):
-    """Meetown call failed. The message never contains the URL or the token."""
+    """Meetown call failed. The message never contains the URL or the ID token."""
 
 
 def _to_entry(cfp: dict) -> dict | None:
@@ -56,19 +59,90 @@ def build_snapshot(cfps: list[dict], *, country: str) -> dict:
     }
 
 
-def post_snapshot(url: str, token: str, snapshot: dict) -> None:
-    url, token = url.strip(), token.strip()
+def _clean(text: object, secrets: tuple[str, ...], limit: int = 200) -> str:
+    """One short line from an untrusted response, with the secrets masked."""
+    line = " ".join(str(text).split())
+    for secret in secrets:
+        line = line.replace(secret, "***")
+    return line[:limit]
+
+
+def _issue(issue: object) -> str:
+    if isinstance(issue, dict):
+        path, message = issue.get("path"), issue.get("message")
+        if path and message:
+            return f"{path}: {message}"
+        if message:
+            return str(message)
+    return str(issue)
+
+
+def _json(response: httpx.Response) -> dict:
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _rejection(response: httpx.Response, secrets: tuple[str, ...]) -> str:
+    """Contract violation (400): the `code` and the first `issues` of the answer."""
+    body = _json(response)
+    message = "Meetown rejected the snapshot (HTTP 400)"
+    if body.get("code"):
+        message += f", code {_clean(body['code'], secrets, 80)}"
+    issues = body.get("issues")
+    if isinstance(issues, list) and issues:
+        shown = "; ".join(_clean(_issue(i), secrets) for i in issues[:MAX_ISSUES])
+        more = len(issues) - MAX_ISSUES
+        message += f": {shown}" + (f" (+{more} more)" if more > 0 else "")
+    return message
+
+
+def post_snapshot(url: str, id_token: str, snapshot: dict) -> dict[str, int | str]:
+    """POST the snapshot with a Google ID token; return Meetown's counters.
+
+    Only the counters of SUMMARY_COUNTERS (and `status`) are returned, never the
+    raw body. Raises MeetownPostError, whose message never has the URL or token.
+    """
+    url, id_token = url.strip(), id_token.strip()
     if not url.startswith("https://"):
         raise MeetownPostError("URL must use https")
+    if not id_token:
+        raise MeetownPostError("ID token is empty")
+    secrets = (url, id_token)
     try:
         response = httpx.post(
             url,
             json=snapshot,
-            headers={"Authorization": f"Bearer {token}"},
+            headers={"Authorization": f"Bearer {id_token}"},
             timeout=10,
         )
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as e:
         # str(e) can embed the URL or the request headers; ValueError: non-ASCII token
         raise MeetownPostError(f"request failed ({type(e).__name__})") from None
-    if not response.is_success:
-        raise MeetownPostError(f"Meetown answered HTTP {response.status_code}")
+    if response.status_code == 400:
+        raise MeetownPostError(_rejection(response, secrets))
+    if response.status_code in (401, 403):
+        raise MeetownPostError(
+            f"Meetown answered HTTP {response.status_code}: ID token refused "
+            f"(check its audience, {AUDIENCE}, and the service account)"
+        )
+    if response.status_code != 202:
+        raise MeetownPostError(
+            f"Meetown answered HTTP {response.status_code}, expected 202"
+        )
+    body = _json(response)
+    summary: dict[str, int | str] = {
+        key: body[key]
+        for key in SUMMARY_COUNTERS
+        if isinstance(body.get(key), int) and not isinstance(body.get(key), bool)
+    }
+    if isinstance(body.get("status"), str):
+        summary["status"] = _clean(body["status"], secrets, 40)
+    return summary
+
+
+def format_summary(summary: dict[str, int | str]) -> str:
+    """`created=2, unchanged=5, status=ok`, in the order of the response keys."""
+    return ", ".join(f"{key}={value}" for key, value in summary.items())

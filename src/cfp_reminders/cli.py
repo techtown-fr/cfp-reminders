@@ -11,7 +11,12 @@ from cfp_reminders.cache import Cache
 from cfp_reminders.chat import ChatPostError, build_message, post_message
 from cfp_reminders.display import render
 from cfp_reminders.fetcher import fetch_cfps, filter_cfps
-from cfp_reminders.meetown import MeetownPostError, build_snapshot, post_snapshot
+from cfp_reminders.meetown import (
+    MeetownPostError,
+    build_snapshot,
+    format_summary,
+    post_snapshot,
+)
 
 DEFAULT_CACHE_DIR = Path.home() / ".cache" / "cfp-reminders"
 DEFAULT_TTL = 3600
@@ -37,15 +42,16 @@ DEFAULT_TTL = 3600
 @click.option("--meetown", is_flag=True, help="Push all open CFPs to Meetown.")
 @click.option(
     "--meetown-url",
-    envvar="MEETOWN_WEBHOOK_URL",
+    envvar="MEETOWN_ENDPOINT_URL",
     default=None,
-    help="Meetown endpoint (env: MEETOWN_WEBHOOK_URL).",
+    help="Meetown endpoint (env: MEETOWN_ENDPOINT_URL).",
 )
 @click.option(
-    "--meetown-token",
-    envvar="MEETOWN_TOKEN",
+    "--meetown-id-token",
+    envvar="MEETOWN_ID_TOKEN",
     default=None,
-    help="Meetown bearer token (env: MEETOWN_TOKEN).",
+    help="Google ID token for Meetown, audience meetown-ingestion "
+    "(env: MEETOWN_ID_TOKEN).",
 )
 @click.option("--dry-run", is_flag=True, help="Print what would be sent, do not post.")
 def main(
@@ -56,7 +62,7 @@ def main(
     days: int,
     meetown: bool,
     meetown_url: str | None,
-    meetown_token: str | None,
+    meetown_id_token: str | None,
     dry_run: bool,
 ) -> None:
     """Show upcoming CFP deadlines from developers.events."""
@@ -65,9 +71,9 @@ def main(
         raise click.UsageError("use --chat or --meetown, not both.")
     if chat and not dry_run and not webhook_url:
         raise click.UsageError("--chat needs GOOGLE_CHAT_WEBHOOK_URL or --dry-run.")
-    if meetown and not dry_run and not (meetown_url and meetown_token):
+    if meetown and not dry_run and not (meetown_url and meetown_id_token):
         raise click.UsageError(
-            "--meetown needs MEETOWN_WEBHOOK_URL and MEETOWN_TOKEN, or --dry-run."
+            "--meetown needs MEETOWN_ENDPOINT_URL and MEETOWN_ID_TOKEN, or --dry-run."
         )
     push = chat or meetown
 
@@ -100,7 +106,7 @@ def main(
         _send_chat(filtered, country, days, webhook_url, dry_run)
         return
     if meetown:
-        _send_meetown(filtered, country, meetown_url, meetown_token, dry_run)
+        _send_meetown(filtered, country, meetown_url, meetown_id_token, dry_run)
         return
 
     if not filtered:
@@ -127,7 +133,7 @@ def _send_chat(
 
 
 def _send_meetown(
-    cfps: list[dict], country: str, url: str | None, token: str | None, dry_run: bool
+    cfps: list[dict], country: str, url: str | None, id_token: str | None, dry_run: bool
 ) -> None:
     snapshot = build_snapshot(cfps, country=country)
     skipped = len(cfps) - len(snapshot["cfps"])
@@ -140,7 +146,9 @@ def _send_meetown(
     if not snapshot["cfps"]:
         raise click.ClickException("no CFP to push, Meetown left unchanged.")
     try:
-        post_snapshot(url, token, snapshot)
+        summary = post_snapshot(url, id_token, snapshot)
     except MeetownPostError as e:
         raise click.ClickException(f"Meetown push failed: {e}") from None
     click.echo(f"{len(snapshot['cfps'])} CFP pushed to Meetown.")
+    if summary:
+        click.echo(f"Meetown: {format_summary(summary)}.")

@@ -69,8 +69,8 @@ cfp-reminders --country "Belgium"
 | `--webhook-url` | Webhook entrant Google Chat (ou variable `GOOGLE_CHAT_WEBHOOK_URL`) | aucun |
 | `--days` | Fenêtre du rappel : CFP qui ferment dans N jours | `30` |
 | `--meetown` | Envoyer à Meetown tous les CFP ouverts du pays, en JSON | `false` |
-| `--meetown-url` | Endpoint Meetown (ou variable `MEETOWN_WEBHOOK_URL`) | aucun |
-| `--meetown-token` | Jeton Bearer Meetown (ou variable `MEETOWN_TOKEN`) | aucun |
+| `--meetown-url` | Endpoint Meetown (ou variable `MEETOWN_ENDPOINT_URL`) | aucun |
+| `--meetown-id-token` | Jeton d'identité Google pour Meetown (ou variable `MEETOWN_ID_TOKEN`) | aucun |
 | `--dry-run` | Avec `--chat` ou `--meetown`, affiche ce qui serait envoyé sans le poster | `false` |
 
 ### Rappel hebdomadaire dans Google Chat
@@ -91,11 +91,57 @@ Chaque PR lance aussi ce workflow en dry-run. Le job `notify` est un check oblig
 
 `cfp-reminders --meetown` envoie en POST la liste complète des CFP ouverts du pays, au format décrit par [`schemas/cfp-snapshot.schema.json`](schemas/cfp-snapshot.schema.json). Chaque envoi remplace le précédent : un CFP absent est clos. La clé stable est l'URL du CFP (`id`). Un snapshot vide n'est jamais envoyé, pour ne pas effacer Meetown sur une panne de developers.events.
 
-Le jeton part dans l'en-tête `Authorization: Bearer`, uniquement vers une URL `https://`. Passer l'URL et le jeton par les variables d'environnement plutôt qu'en options, pour qu'ils n'apparaissent pas dans l'historique du shell.
+L'authentification passe par un **jeton d'identité Google (OIDC)**, pas par un secret statique : il part dans l'en-tête `Authorization: Bearer`, uniquement vers une URL `https://`. Il est émis pour le compte de service `github-actions@techtown-cfp-reminders.iam.gserviceaccount.com`, avec l'audience `meetown-ingestion`, et ne vit que quelques minutes. Le code ne l'obtient pas lui-même : il le lit dans la variable d'environnement `MEETOWN_ID_TOKEN`, que le workflow GitHub Actions remplit (voir plus bas).
+
+| Variable | Rôle |
+|----------|------|
+| `MEETOWN_ENDPOINT_URL` | Endpoint de Meetown : `https://meetown-api-4vjrdhjrrq-ew.a.run.app/api/internal/ingestion/cfp-reminders` |
+| `MEETOWN_ID_TOKEN` | Jeton d'identité Google, audience `meetown-ingestion` |
+
+Aucun secret `MEETOWN_*` n'est à créer dans le dépôt : pas de jeton statique à stocker. Passer l'URL et le jeton par les variables d'environnement plutôt qu'en options, pour qu'ils n'apparaissent pas dans l'historique du shell.
+
+Réponses de Meetown :
+
+- `202` : le snapshot est accepté. Les compteurs (`created`, `completed`, `unchanged`, `closed`, `setAside`) et le `status` sont affichés.
+- `400` : le contrat n'est pas respecté. Le `code` et les 5 premiers `issues` sont affichés.
+- `401` ou `403` : jeton refusé (audience ou compte de service).
+- Tout autre statut est une erreur. L'URL et le jeton n'apparaissent jamais dans les messages, redirections refusées.
 
 ```bash
 cfp-reminders --meetown --dry-run   # Affiche le JSON, n'envoie rien
 ```
+
+#### Exemple d'étape GitHub Actions
+
+À titre d'exemple : l'étape quotidienne n'est pas encore dans le workflow planifié, elle viendra dans une PR séparée. Le jeton est obtenu par Workload Identity Federation : le dépôt `techtown-fr/cfp-reminders` est le seul à pouvoir emprunter le compte de service, sans clé à stocker.
+
+```yaml
+permissions:
+  contents: read
+  id-token: write # obligatoire pour obtenir un jeton OIDC GitHub
+
+steps:
+  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+
+  - name: Authenticate to Google Cloud
+    id: auth
+    uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+    with:
+      workload_identity_provider: <WORKLOAD_IDENTITY_PROVIDER> # à demander à l'infra
+      service_account: github-actions@techtown-cfp-reminders.iam.gserviceaccount.com
+      token_format: id_token
+      id_token_audience: meetown-ingestion
+      id_token_include_email: true # requis par Meetown
+
+  - name: Push the CFP snapshot to Meetown
+    env:
+      MEETOWN_ENDPOINT_URL: https://meetown-api-4vjrdhjrrq-ew.a.run.app/api/internal/ingestion/cfp-reminders
+      MEETOWN_ID_TOKEN: ${{ steps.auth.outputs.id_token }}
+    run: uv run --frozen --no-dev cfp-reminders --meetown
+```
+
+`<WORKLOAD_IDENTITY_PROVIDER>` est le nom complet du fournisseur (`projects/<numéro>/locations/global/workloadIdentityPools/<pool>/providers/<fournisseur>`), à obtenir auprès de l'infra : il n'est pas dans ce dépôt. L'étape ne doit tourner que sur `schedule` et `workflow_dispatch`, pas sur `pull_request` (le dry-run des PR n'envoie rien).
 
 ## Développement
 

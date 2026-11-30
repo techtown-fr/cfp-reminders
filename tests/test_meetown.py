@@ -7,13 +7,26 @@ import jsonschema
 import pytest
 
 from cfp_reminders.display import DAY_SECONDS
-from cfp_reminders.meetown import MeetownPostError, build_snapshot, post_snapshot
+from cfp_reminders.meetown import (
+    MeetownPostError,
+    build_snapshot,
+    format_summary,
+    post_snapshot,
+)
 
 SCHEMA = json.loads(
     (Path(__file__).parent.parent / "schemas" / "cfp-snapshot.schema.json").read_text()
 )
 URL = "https://meetown.example/api/cfps?trace=SECRETURL"
 TOKEN = "SECRETTOKEN"
+OK = {
+    "created": 2,
+    "completed": 1,
+    "unchanged": 5,
+    "closed": 0,
+    "setAside": 1,
+    "status": "ok",
+}
 
 
 def _ms(in_days: float) -> int:
@@ -91,20 +104,125 @@ def test_post_sends_bearer_token_and_json(httpx_mock):
         url=URL,
         method="POST",
         match_headers={"Authorization": f"Bearer {TOKEN}"},
-        status_code=204,
+        status_code=202,
+        json=OK,
     )
     snapshot = build_snapshot([_cfp("A")], country="France")
-    post_snapshot(URL, TOKEN, snapshot)
+    post_summary = post_snapshot(URL, TOKEN, snapshot)
     assert json.loads(httpx_mock.get_request().read()) == snapshot
+    assert post_summary == OK
 
 
-@pytest.mark.parametrize("status", [302, 401, 500])
-def test_non_2xx_is_an_error_without_secrets(httpx_mock, status):
+@pytest.mark.parametrize("status", [200, 204, 302, 404, 500])
+def test_other_statuses_are_an_error_without_secrets(httpx_mock, status):
     httpx_mock.add_response(url=URL, method="POST", status_code=status)
     with pytest.raises(MeetownPostError) as exc:
         post_snapshot(URL, TOKEN, {})
-    assert str(status) in str(exc.value)
+    assert f"HTTP {status}, expected 202" in str(exc.value)
     assert "SECRET" not in str(exc.value)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_refused_id_token_points_at_audience_and_service_account(httpx_mock, status):
+    httpx_mock.add_response(
+        url=URL, method="POST", status_code=status, text=f"bad {TOKEN} at {URL}"
+    )
+    with pytest.raises(MeetownPostError) as exc:
+        post_snapshot(URL, TOKEN, {})
+    assert f"HTTP {status}" in str(exc.value)
+    assert "meetown-ingestion" in str(exc.value)
+    assert "SECRET" not in str(exc.value)
+
+
+def test_400_shows_code_and_first_issues(httpx_mock):
+    issues = [{"path": f"cfps.{n}.city", "message": "required"} for n in range(7)]
+    httpx_mock.add_response(
+        url=URL,
+        method="POST",
+        status_code=400,
+        json={"code": "INVALID_SNAPSHOT", "issues": issues},
+    )
+    with pytest.raises(MeetownPostError) as exc:
+        post_snapshot(URL, TOKEN, {})
+    message = str(exc.value)
+    assert "HTTP 400" in message
+    assert "INVALID_SNAPSHOT" in message
+    assert "cfps.0.city: required" in message
+    assert "cfps.4.city: required" in message
+    assert "cfps.5.city" not in message
+    assert "(+2 more)" in message
+
+
+def test_400_accepts_string_issues_and_message_only_issues(httpx_mock):
+    httpx_mock.add_response(
+        url=URL,
+        method="POST",
+        status_code=400,
+        json={"code": "X", "issues": ["bad id", {"message": "no date"}, {"a": 1}]},
+    )
+    with pytest.raises(MeetownPostError) as exc:
+        post_snapshot(URL, TOKEN, {})
+    assert "bad id; no date; {'a': 1}" in str(exc.value)
+    assert "more" not in str(exc.value)
+
+
+def test_400_masks_secrets_and_bounds_the_output(httpx_mock):
+    httpx_mock.add_response(
+        url=URL,
+        method="POST",
+        status_code=400,
+        json={
+            "code": "C",
+            "issues": [f"echo {TOKEN} {URL}\n" + "x" * 500],
+        },
+    )
+    with pytest.raises(MeetownPostError) as exc:
+        post_snapshot(URL, TOKEN, {})
+    assert "SECRET" not in str(exc.value)
+    assert "***" in str(exc.value)
+    assert len(str(exc.value)) < 400
+
+
+@pytest.mark.parametrize("body", ["<html>nope</html>", "[1, 2]", "{}"])
+def test_400_without_usable_body_is_still_a_clear_error(httpx_mock, body):
+    httpx_mock.add_response(url=URL, method="POST", status_code=400, text=body)
+    with pytest.raises(MeetownPostError) as exc:
+        post_snapshot(URL, TOKEN, {})
+    assert str(exc.value) == "Meetown rejected the snapshot (HTTP 400)"
+
+
+def test_202_keeps_only_known_counters(httpx_mock):
+    httpx_mock.add_response(
+        url=URL,
+        method="POST",
+        status_code=202,
+        json={
+            "created": 3,
+            "closed": True,
+            "unchanged": "7",
+            "status": "ok" + TOKEN,
+            "details": {"email": "someone@example.com"},
+        },
+    )
+    summary = post_snapshot(URL, TOKEN, {})
+    assert summary == {"created": 3, "status": "ok***"}
+
+
+@pytest.mark.parametrize("body", ["accepted", "[1]", ""])
+def test_202_without_json_object_is_accepted_with_no_counters(httpx_mock, body):
+    httpx_mock.add_response(url=URL, method="POST", status_code=202, text=body)
+    assert post_snapshot(URL, TOKEN, {}) == {}
+
+
+def test_format_summary_lists_counters_in_order():
+    assert format_summary(OK) == (
+        "created=2, completed=1, unchanged=5, closed=0, setAside=1, status=ok"
+    )
+
+
+def test_empty_id_token_is_refused():
+    with pytest.raises(MeetownPostError, match="empty"):
+        post_snapshot(URL, "  \n", {})
 
 
 def test_network_error_hides_url_and_token(httpx_mock):
@@ -129,7 +247,10 @@ def test_bad_until_date_skips_the_entry():
 
 def test_strips_whitespace_from_url_and_token(httpx_mock):
     httpx_mock.add_response(
-        url=URL, method="POST", match_headers={"Authorization": f"Bearer {TOKEN}"}
+        url=URL,
+        method="POST",
+        status_code=202,
+        match_headers={"Authorization": f"Bearer {TOKEN}"},
     )
     post_snapshot(f"  {URL}\n", f"{TOKEN}\n", {})
 
