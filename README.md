@@ -128,7 +128,7 @@ steps:
     id: auth
     uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
     with:
-      workload_identity_provider: <WORKLOAD_IDENTITY_PROVIDER> # à demander à l'infra
+      workload_identity_provider: projects/690787741524/locations/global/workloadIdentityPools/github/providers/github
       service_account: github-actions@techtown-cfp-reminders.iam.gserviceaccount.com
       token_format: id_token
       id_token_audience: meetown-ingestion
@@ -141,7 +141,7 @@ steps:
     run: uv run --frozen --no-dev cfp-reminders --meetown
 ```
 
-`<WORKLOAD_IDENTITY_PROVIDER>` est le nom complet du fournisseur (`projects/<numéro>/locations/global/workloadIdentityPools/<pool>/providers/<fournisseur>`), à obtenir auprès de l'infra : il n'est pas dans ce dépôt. L'étape ne doit tourner que sur `schedule` et `workflow_dispatch`, pas sur `pull_request` (le dry-run des PR n'envoie rien).
+Le fournisseur est le pool Workload Identity commun à toute l'organisation (`techtown-infra`) ; le compte de service du projet `techtown-cfp-reminders` n'est utilisable que depuis ce dépôt. C'est ce que fait le workflow `.github/workflows/meetown-snapshot.yml` : tous les jours à 6 h 07 (heure de Paris), ou à la main (*Run workflow*, dry-run coché par défaut). Sur une PR il ne tourne qu'en dry-run, sans authentification. Si le jeton échoue en 403, vérifier que `iamcredentials.googleapis.com` est activée sur le projet `techtown-cfp-reminders`.
 
 ## Développement
 
