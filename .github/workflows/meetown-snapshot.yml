@@ -29,6 +29,7 @@ concurrency:
 jobs:
   snapshot:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # a cold Cloud Run start plus the retries stays well under
     permissions:
       contents: read
       id-token: write # to get a GitHub OIDC token for Workload Identity Federation

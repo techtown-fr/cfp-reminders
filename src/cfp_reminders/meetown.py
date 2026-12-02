@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 
 import httpx
@@ -12,6 +13,18 @@ AUDIENCE = "meetown-ingestion"
 SUMMARY_COUNTERS = ("created", "completed", "unchanged", "closed", "setAside")
 MAX_ISSUES = 5
 _DAY = "%Y-%m-%d"
+
+# A cold Cloud Run instance (scale to zero) can take tens of seconds to start and
+# answer: wait for it rather than give up after a few seconds.
+CONNECT_TIMEOUT = 10
+READ_TIMEOUT = 120
+# Pauses before the 2nd and 3rd attempt. Only what proves the snapshot was not
+# processed is retried (connection failure, 502/503/504 from the Cloud Run frontend);
+# a read timeout is not, since Meetown may still be processing it (a second snapshot
+# would get a 409).
+RETRY_DELAYS = (5.0, 15.0)
+RETRY_STATUSES = (502, 503, 504)
+_TIMEOUT = httpx.Timeout(READ_TIMEOUT, connect=CONNECT_TIMEOUT)
 
 
 class MeetownPostError(Exception):
@@ -122,16 +135,26 @@ def post_snapshot(
     headers = {"Authorization": f"Bearer {id_token}"}
     if invoker_token:
         headers["X-Serverless-Authorization"] = f"Bearer {invoker_token}"
-    try:
-        response = httpx.post(
-            url,
-            json=snapshot,
-            headers=headers,
-            timeout=10,
-        )
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as e:
-        # str(e) can embed the URL or the request headers; ValueError: non-ASCII token
-        raise MeetownPostError(f"request failed ({type(e).__name__})") from None
+    response = None
+    for attempt, delay in enumerate((0.0, *RETRY_DELAYS)):
+        if delay:
+            time.sleep(delay)
+        last = attempt == len(RETRY_DELAYS)
+        try:
+            response = httpx.post(url, json=snapshot, headers=headers, timeout=_TIMEOUT)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            if last:
+                raise MeetownPostError(
+                    f"request failed ({type(e).__name__}) after {attempt + 1} attempts"
+                ) from None
+            continue
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as e:
+            # str(e) can embed the URL or the request headers; ValueError: non-ASCII token
+            raise MeetownPostError(f"request failed ({type(e).__name__})") from None
+        if response.status_code in RETRY_STATUSES and not last:
+            continue
+        break
+    assert response is not None
     if response.status_code == 400:
         raise MeetownPostError(_rejection(response, secrets))
     if response.status_code in (401, 403):

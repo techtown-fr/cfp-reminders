@@ -29,6 +29,14 @@ OK = {
 }
 
 
+@pytest.fixture(autouse=True)
+def pauses(monkeypatch):
+    """No real wait between attempts; the pauses asked for are recorded."""
+    recorded: list[float] = []
+    monkeypatch.setattr("cfp_reminders.meetown.time.sleep", recorded.append)
+    return recorded
+
+
 def _ms(in_days: float) -> int:
     return int((time.time() + in_days * DAY_SECONDS) * 1000)
 
@@ -256,11 +264,57 @@ def test_empty_id_token_is_refused():
 
 
 def test_network_error_hides_url_and_token(httpx_mock):
-    httpx_mock.add_exception(httpx.ConnectError(f"cannot reach {URL} with {TOKEN}"))
+    for _ in range(3):
+        httpx_mock.add_exception(httpx.ConnectError(f"cannot reach {URL} with {TOKEN}"))
     with pytest.raises(MeetownPostError) as exc:
         post_snapshot(URL, TOKEN, {})
     assert "SECRET" not in str(exc.value)
-    assert exc.value.__cause__ is None
+    assert "3 attempts" in str(exc.value)
+
+
+def test_cold_start_503_is_retried_then_succeeds(httpx_mock, pauses):
+    httpx_mock.add_response(url=URL, method="POST", status_code=503, text="starting")
+    httpx_mock.add_response(url=URL, method="POST", status_code=504)
+    httpx_mock.add_response(url=URL, method="POST", status_code=202, json=OK)
+    assert post_snapshot(URL, TOKEN, {})["status"] == "ok"
+    assert pauses == [5.0, 15.0]
+
+
+def test_connect_timeout_is_retried(httpx_mock):
+    httpx_mock.add_exception(httpx.ConnectTimeout("slow"))
+    httpx_mock.add_response(url=URL, method="POST", status_code=202, json=OK)
+    assert post_snapshot(URL, TOKEN, {})["created"] == 2
+
+
+def test_persistent_503_ends_in_an_error_after_three_attempts(httpx_mock):
+    for _ in range(3):
+        httpx_mock.add_response(url=URL, method="POST", status_code=503)
+    with pytest.raises(MeetownPostError, match="HTTP 503"):
+        post_snapshot(URL, TOKEN, {})
+    assert len(httpx_mock.get_requests()) == 3
+
+
+def test_read_timeout_is_not_retried(httpx_mock):
+    # Meetown may still be processing: a second snapshot would get a 409
+    httpx_mock.add_exception(httpx.ReadTimeout("slow"))
+    with pytest.raises(MeetownPostError, match="ReadTimeout"):
+        post_snapshot(URL, TOKEN, {})
+    assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 409, 500])
+def test_other_refusals_are_not_retried(httpx_mock, status):
+    httpx_mock.add_response(url=URL, method="POST", status_code=status)
+    with pytest.raises(MeetownPostError):
+        post_snapshot(URL, TOKEN, {})
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_timeout_leaves_time_for_a_cold_cloud_run():
+    from cfp_reminders.meetown import _TIMEOUT
+
+    assert _TIMEOUT.read >= 60
+    assert _TIMEOUT.connect <= 15
 
 
 def test_refuses_plain_http_before_sending_the_token():
