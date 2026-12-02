@@ -105,6 +105,7 @@ Réponses de Meetown :
 
 - `202` : le snapshot est accepté. Les compteurs (`created`, `completed`, `unchanged`, `closed`, `setAside`) et le `status` sont affichés.
 - `400` : le contrat n'est pas respecté. Le `code` et les 5 premiers `issues` sont affichés.
+- Démarrage à froid de Cloud Run (scale to zero, plusieurs dizaines de secondes) : le client attend la réponse jusqu'à 120 s, et refait jusqu'à 3 tentatives (pauses de 5 s puis 15 s) sur un échec de connexion ou un `502`/`503`/`504`. Un dépassement de délai en lecture n'est pas retenté : Meetown peut encore traiter le snapshot et un second recevrait un `409`.
 - `401` ou `403` : jeton refusé (audience ou compte de service). Une réponse **HTML** vient de Cloud Run : jeton d'invocation absent ou d'une mauvaise audience, ou compte de service sans `roles/run.invoker` sur `meetown-api` (Terraform de Meetown). Une réponse JSON `INGESTION_*` vient de Meetown.
 - Tout autre statut est une erreur. L'URL et le jeton n'apparaissent jamais dans les messages, redirections refusées.
 
