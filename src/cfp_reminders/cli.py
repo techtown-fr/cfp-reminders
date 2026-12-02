@@ -53,6 +53,13 @@ DEFAULT_TTL = 3600
     help="Google ID token for Meetown, audience meetown-ingestion "
     "(env: MEETOWN_ID_TOKEN).",
 )
+@click.option(
+    "--meetown-invoker-token",
+    envvar="MEETOWN_INVOKER_TOKEN",
+    default=None,
+    help="Google ID token for Cloud Run, audience = the Meetown API URL, sent in "
+    "X-Serverless-Authorization (env: MEETOWN_INVOKER_TOKEN).",
+)
 @click.option("--dry-run", is_flag=True, help="Print what would be sent, do not post.")
 def main(
     country: str,
@@ -63,6 +70,7 @@ def main(
     meetown: bool,
     meetown_url: str | None,
     meetown_id_token: str | None,
+    meetown_invoker_token: str | None,
     dry_run: bool,
 ) -> None:
     """Show upcoming CFP deadlines from developers.events."""
@@ -106,7 +114,14 @@ def main(
         _send_chat(filtered, country, days, webhook_url, dry_run)
         return
     if meetown:
-        _send_meetown(filtered, country, meetown_url, meetown_id_token, dry_run)
+        _send_meetown(
+            filtered,
+            country,
+            meetown_url,
+            meetown_id_token,
+            meetown_invoker_token,
+            dry_run,
+        )
         return
 
     if not filtered:
@@ -133,7 +148,12 @@ def _send_chat(
 
 
 def _send_meetown(
-    cfps: list[dict], country: str, url: str | None, id_token: str | None, dry_run: bool
+    cfps: list[dict],
+    country: str,
+    url: str | None,
+    id_token: str | None,
+    invoker_token: str | None,
+    dry_run: bool,
 ) -> None:
     snapshot = build_snapshot(cfps, country=country)
     skipped = len(cfps) - len(snapshot["cfps"])
@@ -146,7 +166,7 @@ def _send_meetown(
     if not snapshot["cfps"]:
         raise click.ClickException("no CFP to push, Meetown left unchanged.")
     try:
-        summary = post_snapshot(url, id_token, snapshot)
+        summary = post_snapshot(url, id_token, snapshot, invoker_token=invoker_token)
     except MeetownPostError as e:
         raise click.ClickException(f"Meetown push failed: {e}") from None
     click.echo(f"{len(snapshot['cfps'])} CFP pushed to Meetown.")

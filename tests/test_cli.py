@@ -271,6 +271,15 @@ def test_meetown_posts_with_url_and_id_token_from_env(meetown_env):
     assert "SECRET" not in result.output
 
 
+def test_meetown_passes_invoker_token_from_env(meetown_env):
+    _, post, _ = meetown_env
+    env = {**MEETOWN_ENV, "MEETOWN_INVOKER_TOKEN": "SECRETINVOKER"}
+    result = CliRunner().invoke(main, ["--meetown"], env=env)
+    assert result.exit_code == 0
+    assert post.call_args.kwargs == {"invoker_token": "SECRETINVOKER"}
+    assert "SECRET" not in result.output
+
+
 def test_meetown_without_counters_prints_only_the_push_line(meetown_env):
     _, post, _ = meetown_env
     post.return_value = {}
