@@ -113,6 +113,36 @@ def test_post_sends_bearer_token_and_json(httpx_mock):
     assert post_summary == OK
 
 
+def test_post_sends_invoker_token_for_cloud_run(httpx_mock):
+    httpx_mock.add_response(
+        url=URL,
+        method="POST",
+        match_headers={
+            "Authorization": f"Bearer {TOKEN}",
+            "X-Serverless-Authorization": "Bearer SECRETINVOKER",
+        },
+        status_code=202,
+        json=OK,
+    )
+    post_snapshot(URL, TOKEN, {}, invoker_token="SECRETINVOKER")
+
+
+def test_post_without_invoker_token_sends_no_serverless_header(httpx_mock):
+    httpx_mock.add_response(url=URL, method="POST", status_code=202, json=OK)
+    post_snapshot(URL, TOKEN, {})
+    assert "X-Serverless-Authorization" not in httpx_mock.get_request().headers
+
+
+def test_invoker_token_never_appears_in_errors(httpx_mock):
+    httpx_mock.add_response(
+        url=URL, method="POST", status_code=403, text="bad SECRETINVOKER"
+    )
+    with pytest.raises(MeetownPostError) as exc:
+        post_snapshot(URL, TOKEN, {}, invoker_token="SECRETINVOKER")
+    assert "SECRETINVOKER" not in str(exc.value)
+    assert "run.invoker" in str(exc.value)
+
+
 @pytest.mark.parametrize("status", [200, 204, 302, 404, 500])
 def test_other_statuses_are_an_error_without_secrets(httpx_mock, status):
     httpx_mock.add_response(url=URL, method="POST", status_code=status)

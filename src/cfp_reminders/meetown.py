@@ -99,23 +99,34 @@ def _rejection(response: httpx.Response, secrets: tuple[str, ...]) -> str:
     return message
 
 
-def post_snapshot(url: str, id_token: str, snapshot: dict) -> dict[str, int | str]:
+def post_snapshot(
+    url: str, id_token: str, snapshot: dict, invoker_token: str | None = None
+) -> dict[str, int | str]:
     """POST the snapshot with a Google ID token; return Meetown's counters.
+
+    `meetown-api` is a private Cloud Run service: Cloud Run reads a second Google
+    ID token, issued for the API's own URL, in `X-Serverless-Authorization`
+    (`invoker_token`) before the request reaches Meetown, which reads `id_token`
+    (audience meetown-ingestion) in `Authorization`.
 
     Only the counters of SUMMARY_COUNTERS (and `status`) are returned, never the
     raw body. Raises MeetownPostError, whose message never has the URL or token.
     """
     url, id_token = url.strip(), id_token.strip()
+    invoker_token = (invoker_token or "").strip()
     if not url.startswith("https://"):
         raise MeetownPostError("URL must use https")
     if not id_token:
         raise MeetownPostError("ID token is empty")
-    secrets = (url, id_token)
+    secrets = tuple(secret for secret in (url, id_token, invoker_token) if secret)
+    headers = {"Authorization": f"Bearer {id_token}"}
+    if invoker_token:
+        headers["X-Serverless-Authorization"] = f"Bearer {invoker_token}"
     try:
         response = httpx.post(
             url,
             json=snapshot,
-            headers={"Authorization": f"Bearer {id_token}"},
+            headers=headers,
             timeout=10,
         )
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as e:
@@ -126,7 +137,9 @@ def post_snapshot(url: str, id_token: str, snapshot: dict) -> dict[str, int | st
     if response.status_code in (401, 403):
         raise MeetownPostError(
             f"Meetown answered HTTP {response.status_code}: ID token refused "
-            f"(check its audience, {AUDIENCE}, and the service account)"
+            f"(check its audience, {AUDIENCE}, the service account, and, for "
+            "an HTML answer from Cloud Run, the invoker token and the account's "
+            "run.invoker role)"
         )
     if response.status_code != 202:
         raise MeetownPostError(

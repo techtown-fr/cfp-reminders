@@ -96,7 +96,8 @@ L'authentification passe par un **jeton d'identité Google (OIDC)**, pas par un 
 | Variable | Rôle |
 |----------|------|
 | `MEETOWN_ENDPOINT_URL` | Endpoint de Meetown : `https://meetown-api-4vjrdhjrrq-ew.a.run.app/api/internal/ingestion/cfp-reminders` |
-| `MEETOWN_ID_TOKEN` | Jeton d'identité Google, audience `meetown-ingestion` |
+| `MEETOWN_ID_TOKEN` | Jeton d'identité Google, audience `meetown-ingestion` (en-tête `Authorization`, lu par Meetown) |
+| `MEETOWN_INVOKER_TOKEN` | Jeton d'identité Google du même compte, audience `https://meetown-api-4vjrdhjrrq-ew.a.run.app` (en-tête `X-Serverless-Authorization`, lu par Cloud Run). Facultatif en local, obligatoire en production : `meetown-api` est un service privé. |
 
 Aucun secret `MEETOWN_*` n'est à créer dans le dépôt : pas de jeton statique à stocker. Passer l'URL et le jeton par les variables d'environnement plutôt qu'en options, pour qu'ils n'apparaissent pas dans l'historique du shell.
 
@@ -104,7 +105,7 @@ Réponses de Meetown :
 
 - `202` : le snapshot est accepté. Les compteurs (`created`, `completed`, `unchanged`, `closed`, `setAside`) et le `status` sont affichés.
 - `400` : le contrat n'est pas respecté. Le `code` et les 5 premiers `issues` sont affichés.
-- `401` ou `403` : jeton refusé (audience ou compte de service).
+- `401` ou `403` : jeton refusé (audience ou compte de service). Une réponse **HTML** vient de Cloud Run : jeton d'invocation absent ou d'une mauvaise audience, ou compte de service sans `roles/run.invoker` sur `meetown-api` (Terraform de Meetown). Une réponse JSON `INGESTION_*` vient de Meetown.
 - Tout autre statut est une erreur. L'URL et le jeton n'apparaissent jamais dans les messages, redirections refusées.
 
 ```bash
@@ -134,10 +135,23 @@ steps:
       id_token_audience: meetown-ingestion
       id_token_include_email: true # requis par Meetown
 
+  # Cloud Run lit ce second jeton (audience = l'URL de l'API) avant que Meetown ne voie l'appel
+  - name: Authenticate to Google Cloud (Cloud Run invoker token)
+    id: auth_invoker
+    uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+    with:
+      workload_identity_provider: projects/690787741524/locations/global/workloadIdentityPools/github/providers/github
+      service_account: github-actions@techtown-cfp-reminders.iam.gserviceaccount.com
+      token_format: id_token
+      id_token_audience: https://meetown-api-4vjrdhjrrq-ew.a.run.app
+      id_token_include_email: true
+      create_credentials_file: false
+
   - name: Push the CFP snapshot to Meetown
     env:
       MEETOWN_ENDPOINT_URL: https://meetown-api-4vjrdhjrrq-ew.a.run.app/api/internal/ingestion/cfp-reminders
       MEETOWN_ID_TOKEN: ${{ steps.auth.outputs.id_token }}
+      MEETOWN_INVOKER_TOKEN: ${{ steps.auth_invoker.outputs.id_token }}
     run: uv run --frozen --no-dev cfp-reminders --meetown
 ```
 

@@ -40,8 +40,23 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
 
-      # Google ID token (audience meetown-ingestion) of the service account Meetown expects.
-      # The provider is the organisation-wide pool of techtown-infra.
+      # Two Google ID tokens of the service account Meetown expects. meetown-api is a
+      # private Cloud Run service: Cloud Run checks the first (audience = the API URL,
+      # sent in X-Serverless-Authorization), then Meetown checks the second (audience
+      # meetown-ingestion, sent in Authorization). The provider is the organisation-wide
+      # pool of techtown-infra.
+      - name: Authenticate to Google Cloud (Cloud Run invoker token)
+        id: auth_invoker
+        if: env.DRY_RUN != 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/690787741524/locations/global/workloadIdentityPools/github/providers/github
+          service_account: github-actions@techtown-cfp-reminders.iam.gserviceaccount.com
+          token_format: id_token
+          id_token_audience: https://meetown-api-4vjrdhjrrq-ew.a.run.app
+          id_token_include_email: true
+          create_credentials_file: false
+
       - name: Authenticate to Google Cloud
         id: auth
         if: env.DRY_RUN != 'true'
@@ -57,6 +72,7 @@ jobs:
         env:
           MEETOWN_ENDPOINT_URL: https://meetown-api-4vjrdhjrrq-ew.a.run.app/api/internal/ingestion/cfp-reminders
           MEETOWN_ID_TOKEN: ${{ steps.auth.outputs.id_token }}
+          MEETOWN_INVOKER_TOKEN: ${{ steps.auth_invoker.outputs.id_token }}
         run: |
           if [ "$DRY_RUN" = "true" ]; then set -- --dry-run; fi
           uv run --frozen --no-dev cfp-reminders --meetown "$@"
